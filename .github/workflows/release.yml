@@ -1,0 +1,63 @@
+on:
+  push:
+    tags:
+      # Narrow to version-shaped tags; the release job validates strict semver.
+      - 'v[0-9]*'
+
+name: release
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # full history so release notes can diff against prior tags
+
+      - uses: FedericoCarboni/setup-ffmpeg@37062fbf7149fc5578d6c57e08aed62458b375d6 # v3.1
+        id: setup-ffmpeg
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: 1.27.x
+
+      - name: Validate semver tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Strict semver with a leading "v": vMAJOR.MINOR.PATCH, optional
+          # -prerelease and +build metadata. Reject anything else.
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $semver ]]; then
+            echo "Tag '$TAG' is not a valid semver version; skipping release." >&2
+            exit 1
+          fi
+          echo "Tag '$TAG' is valid semver."
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Idempotent: skip if a release already exists for this tag
+          # (e.g. it was created manually before this workflow existed).
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; nothing to do."
+            exit 0
+          fi
+
+          # Prerelease tags contain a hyphen (e.g. v1.0.0-rc1); mark them as
+          # prereleases so they do not become the "latest" release.
+          if [[ "$TAG" == *-* ]]; then
+            gh release create "$TAG" --verify-tag --generate-notes --prerelease --title "$TAG"
+          else
+            gh release create "$TAG" --verify-tag --generate-notes --latest --title "$TAG"
+          fi
