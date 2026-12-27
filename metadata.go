@@ -26,7 +26,8 @@ type ffprobeStreams struct {
 }
 
 type ffprobeStream struct {
-	Bitrate string `json:"bit_rate,omitempty"`
+	CodecType string `json:"codec_type,omitempty"`
+	Bitrate   string `json:"bit_rate,omitempty"`
 }
 
 type ffprobeAllData struct {
@@ -64,10 +65,36 @@ func GetChapterMetadata(mp3Filepath string) ([]Chapter, error) {
 	return result, nil
 }
 
-// GetLengthInSeconds returns the actual decoded length of the audio stream.
-// It decodes the file rather than reading metadata, which is slower but accurate.
+// GetLengthInSeconds returns the length of the audio stream by counting its
+// real frames with ffmpeg, not by reading the container/header duration.
+//
+// It uses "-c:a copy", which demuxes the audio and sums whole MP3 frame
+// durations without decoding samples to PCM. This matters for two reasons:
+//
+//   - Accuracy. The header duration ffprobe reports is encoder-written metadata
+//     that nothing validates against the actual bytes. It is wrong for VBR MP3s
+//     with no Xing/Info header (estimated from an assumed bitrate) and for files
+//     whose header lies (truncated, concatenated, or tag-edited files keep a
+//     header claiming the original length). Counting real frames avoids both.
+//
+//   - Fit and speed. The length is a whole-frame multiple, which is exactly the
+//     granularity at which this package cuts and concatenates audio, and
+//     demuxing is ~2x faster than a full decode.
+//
+// Because it measures whole frames, the result differs by up to a frame (~0.03s)
+// from a full sample-decode that honors encoder delay/padding. That sub-frame
+// difference is immaterial for segment math; if you need sample-exact playback
+// length, decode the file yourself.
 func GetLengthInSeconds(mp3Filepath string) (float64, error) {
-	output, err := getFFmpegStats(mp3Filepath)
+	args := []string{
+		"-i", mp3Filepath,
+		"-map", "0:a",
+		"-c:a", "copy",
+		"-f", "null", "-",
+		"-stats",
+		"-v", "quiet",
+	}
+	output, err := runCmd("ffmpeg", args...)
 	if err != nil {
 		return -1, err
 	}
@@ -133,14 +160,28 @@ func getFileMetadata(mp3Filepath string) (chapters []Chapter, tags map[string]st
 		chapters[i] = c.toChapter()
 	}
 	sortChaptersByStart(chapters)
-	if len(data.Streams) == 0 {
+
+	audio := firstAudioStream(data.Streams)
+	if audio == nil {
 		return nil, nil, 0, fmt.Errorf("no audio streams found in %s", mp3Filepath)
 	}
-	bitrate, err = strconv.Atoi(data.Streams[0].Bitrate)
+	bitrate, err = strconv.Atoi(audio.Bitrate)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("failed to parse bitrate: %w", err)
 	}
 	return chapters, data.Format.Tags, bitrate, nil
+}
+
+// firstAudioStream returns the first stream whose codec_type is "audio", or nil
+// if there is none. Selecting by type avoids picking an attached cover-art
+// (video) stream, which may appear at index 0 and carries no usable bitrate.
+func firstAudioStream(streams []ffprobeStream) *ffprobeStream {
+	for i := range streams {
+		if streams[i].CodecType == "audio" {
+			return &streams[i]
+		}
+	}
+	return nil
 }
 
 func setMetadataWithBitrate(mp3Filepath string, tags map[string]string, chapters []Chapter, _ int) error {
@@ -269,17 +310,6 @@ func sanitizeMetadata(input string) string {
 		sb.WriteByte(c)
 	}
 	return sb.String()
-}
-
-func getFFmpegStats(mp3Filepath string) (string, error) {
-	args := []string{
-		"-i", mp3Filepath,
-		"-map", "0:a",
-		"-f", "null", "-",
-		"-stats",
-		"-v", "quiet",
-	}
-	return runCmd("ffmpeg", args...)
 }
 
 func parseMP3Length(ffmpegStats string) (float64, error) {

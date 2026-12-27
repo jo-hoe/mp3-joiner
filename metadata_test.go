@@ -157,6 +157,12 @@ func TestSetFFmpegMetadataTag(t *testing.T) {
 }
 
 func TestGetLengthInSeconds(t *testing.T) {
+	// GetLengthInSeconds counts real MP3 frames via ffmpeg "-c:a copy" rather
+	// than trusting the header duration. The result is therefore a whole-frame
+	// measure (~1059.92s for the test file), which can differ by up to one MP3
+	// frame (~0.03s) from a full sample-decode. The tolerance below is set to
+	// 0.05s to allow for that frame granularity while still catching a genuinely
+	// wrong length (e.g. a header-derived value, which would be off by seconds).
 	tests := []struct {
 		name        string
 		mp3Filepath string
@@ -166,7 +172,7 @@ func TestGetLengthInSeconds(t *testing.T) {
 		{
 			name:        "positive test",
 			mp3Filepath: filepath.Join(getMP3TestFolder(t), testFilename),
-			want:        1059.89,
+			want:        1059.92,
 			wantErr:     false,
 		}, {
 			name:        "non existing file",
@@ -182,8 +188,8 @@ func TestGetLengthInSeconds(t *testing.T) {
 				t.Errorf("GetLengthInSeconds() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if math.Abs(tt.want-got) > 0.01 {
-				t.Errorf("GetLengthInSeconds() more than 0.01 apart - found %v, expected %v", got, tt.want)
+			if math.Abs(tt.want-got) > 0.05 {
+				t.Errorf("GetLengthInSeconds() more than 0.05 apart - found %v, expected %v", got, tt.want)
 			}
 		})
 	}

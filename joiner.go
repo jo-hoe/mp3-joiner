@@ -84,6 +84,13 @@ func (b *MP3Builder) Append(mp3Filepath string, startInSeconds, endInSeconds flo
 		return fmt.Errorf("start %v set after end %v", startInSeconds, endInSeconds)
 	}
 
+	allChapters, tags, bitrate, err := getFileMetadata(mp3Filepath)
+	if err != nil {
+		return err
+	}
+
+	// Use the real frame-counted length (see GetLengthInSeconds), not ffprobe's
+	// header duration, which can be wrong for VBR or edited files.
 	length, err := GetLengthInSeconds(mp3Filepath)
 	if err != nil {
 		return err
@@ -92,11 +99,6 @@ func (b *MP3Builder) Append(mp3Filepath string, startInSeconds, endInSeconds flo
 	endPos := length
 	if endInSeconds != EndOfFile && endInSeconds < length {
 		endPos = endInSeconds
-	}
-
-	allChapters, tags, bitrate, err := getFileMetadata(mp3Filepath)
-	if err != nil {
-		return err
 	}
 
 	chaptersInTimeFrame := getChapterInTimeFrame(allChapters, startInSeconds, endPos)
